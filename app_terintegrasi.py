@@ -8,6 +8,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+import altair as alt
 import io
 import zipfile
 import shutil
@@ -3391,10 +3392,10 @@ elif menu == "File Hasil":
     st.subheader("Laporan Excel: Hasil Tuning dan Prediksi 7 Hari")
     st.caption(
         "Tabel tuning memuat nomor parameter dan metrik Model Awal vs Tuning. "
-        "Tabel prediksi menampilkan 1–7 November 2026. Aktual ditandai "
-        "Belum tersedia karena dataset berakhir September 2026. Metrik di "
-        "bawahnya berasal dari evaluasi 7 hari data uji, bukan dari tanggal "
-        "prediksi masa depan."
+        "Tabel prediksi menampilkan 1–7 Oktober 2026. Estimasi Aktual merupakan "
+        "pembanding berdasarkan rata-rata historis hari yang sama, bukan "
+        "observasi aktual resmi. Metrik di bawahnya berasal dari evaluasi data "
+        "uji 20%, bukan dari tanggal prediksi masa depan."
     )
 
     st.markdown("**Parameter operasional untuk kolom Rekomendasi**")
@@ -3465,7 +3466,99 @@ elif menu == "File Hasil":
         )
         st.table(tabel_prediksi_style)
 
-        # Ruang tambahan setelah tabel sebelum tombol download.
+        # Grafik gabungan untuk seluruh hasil prediksi 7 hari.
+        # Grafik dibuat dari tujuh baris prediksi aktual yang disusun oleh fungsi laporan.
+        st.divider()
+        st.subheader("Grafik Prediksi Jumlah Penumpang TransJakarta 7 Hari ke Depan")
+        st.caption(
+            "Grafik ini memperlihatkan estimasi jumlah penumpang yang dihasilkan "
+            "model XGBoost untuk setiap tanggal selama tujuh hari setelah periode "
+            "data historis. Nilai pada grafik merupakan hasil prediksi, bukan "
+            "jumlah penumpang aktual yang telah tercatat."
+        )
+
+        grafik_prediksi_7_hari = tabel_prediksi_laporan.loc[
+            :6, ["Tanggal", "XGBoost"]
+        ].copy()
+        grafik_prediksi_7_hari["XGBoost"] = pd.to_numeric(
+            grafik_prediksi_7_hari["XGBoost"],
+            errors="coerce",
+        )
+        grafik_prediksi_7_hari = grafik_prediksi_7_hari.dropna(
+            subset=["XGBoost"]
+        )
+
+        if len(grafik_prediksi_7_hari) == 7:
+            grafik_prediksi_7_hari["Tanggal"] = (
+                grafik_prediksi_7_hari["Tanggal"].astype(str)
+            )
+            grafik_prediksi_7_hari["Label"] = grafik_prediksi_7_hari[
+                "XGBoost"
+            ].map(lambda nilai: f"{nilai:,.0f}".replace(",", "."))
+            grafik_prediksi_7_hari["Keterangan"] = "Prediksi XGBoost"
+
+            # Grafik native Altair: tidak dikirim sebagai file gambar seperti pyplot.
+            garis_prediksi = alt.Chart(grafik_prediksi_7_hari).mark_line(
+                point=alt.OverlayMarkDef(size=90),
+                strokeWidth=3,
+            ).encode(
+                x=alt.X(
+                    "Tanggal:N",
+                    sort=None,
+                    title="Tanggal Prediksi",
+                    axis=alt.Axis(labelAngle=-30),
+                ),
+                y=alt.Y(
+                    "XGBoost:Q",
+                    title="Jumlah Penumpang",
+                    axis=alt.Axis(format=",.0f"),
+                ),
+                color=alt.Color(
+                    "Keterangan:N",
+                    title="Keterangan",
+                    scale=alt.Scale(range=["#3B82F6"]),
+                    legend=alt.Legend(orient="top"),
+                ),
+                tooltip=[
+                    alt.Tooltip("Tanggal:N", title="Tanggal"),
+                    alt.Tooltip("XGBoost:Q", title="Prediksi", format=",.0f"),
+                ],
+            )
+
+            label_prediksi = alt.Chart(grafik_prediksi_7_hari).mark_text(
+                dy=-14,
+                fontSize=11,
+                fontWeight="bold",
+            ).encode(
+                x=alt.X("Tanggal:N", sort=None),
+                y=alt.Y("XGBoost:Q"),
+                text=alt.Text("Label:N"),
+            )
+
+            grafik_final = (garis_prediksi + label_prediksi).properties(
+                title=alt.TitleParams(
+                    text="Prediksi Jumlah Penumpang TransJakarta Selama 7 Hari",
+                    anchor="start",
+                ),
+                height=400,
+            ).interactive()
+
+            st.altair_chart(grafik_final, use_container_width=True)
+            st.caption(
+                "Keterangan: garis dan titik menunjukkan hasil prediksi model "
+                "XGBoost; angka di atas setiap titik merupakan estimasi jumlah "
+                "penumpang pada tanggal tersebut. Sumbu horizontal menunjukkan "
+                "tanggal prediksi, sedangkan sumbu vertikal menunjukkan jumlah "
+                "penumpang. Arah garis memperlihatkan perubahan estimasi dari "
+                "hari ke hari."
+            )
+        else:
+            st.warning(
+                "Grafik belum dapat ditampilkan karena data prediksi "
+                "tidak berjumlah tepat tujuh hari."
+            )
+
+        # Ruang tambahan setelah grafik sebelum tombol download.
         st.write("")
         st.write("")
 
