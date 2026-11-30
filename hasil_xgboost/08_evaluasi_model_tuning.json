@@ -1,15 +1,15 @@
 {
-    "RMSE": 127910.80892559471,
-    "MAE": 98493.4375,
-    "MSE": 16361175040.0,
-    "R2": 0.3390929102897644,
-    "jenis_evaluasi": "One-step-ahead",
+    "RMSE": 106801.08703566645,
+    "MAE": 66738.265625,
+    "MSE": 11406472192.0,
+    "R2": 0.539237380027771,
+    "jenis_evaluasi": "One-step-ahead pada seluruh data uji 20%",
     "metode_tuning": "GridSearchCV",
-    "metode_prediksi": "Prediksi berantai",
+    "metode_prediksi": "Fitur historis aktual pada setiap tanggal pengujian",
     "metode_validasi": "TimeSeriesSplit",
     "jumlah_fold": 3,
     "jumlah_kombinasi_parameter": 16,
-    "RMSE_validasi_terbaik": 174589.07291666666,
+    "RMSE_validasi_terbaik": 165050.45833333334,
     "parameter_terbaik": {
         "colsample_bytree": 0.8,
         "learning_rate": 0.03,
@@ -18,5 +18,5 @@
         "n_estimators": 100,
         "subsample": 0.8
     },
-    "sumber_fitur_historis": "Nilai aktual pada awal periode uji dan hasil prediksi pada periode berikutnya"
+    "sumber_fitur_historis": "Nilai aktual historis digunakan untuk membentuk lag dan rolling pada setiap tanggal pengujian (one-step-ahead)."
 }

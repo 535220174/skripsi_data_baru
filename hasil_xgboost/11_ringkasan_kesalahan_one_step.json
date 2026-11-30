@@ -1,0 +1,14 @@
+{
+    "jumlah_data_evaluasi": 198,
+    "MAE": 66738.265625,
+    "MSE": 11406472192.0,
+    "RMSE": 106801.08703566645,
+    "R2": 0.539237380027771,
+    "rata_rata_bias_prediksi": 35185.422190656565,
+    "rata_rata_bias_absolut": 66738.26436237374,
+    "jumlah_overpredict": 148,
+    "jumlah_underpredict": 50,
+    "jumlah_prediksi_tepat": 0,
+    "kecenderungan_model": "Overpredict",
+    "metode_evaluasi": "One-step-ahead menggunakan fitur historis aktual"
+}

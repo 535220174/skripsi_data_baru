@@ -11,6 +11,9 @@ import streamlit as st
 import io
 import zipfile
 import shutil
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 
 # ============================================================
 # KONFIGURASI APLIKASI
@@ -52,15 +55,16 @@ FILE_HASIL = {
     "Evaluasi model tuning": "08_evaluasi_model_tuning.json",
     "Hasil Grid Search": "08_hasil_grid_search.csv",
     "Model XGBoost terbaik": "08_model_xgboost_terbaik.joblib",
-    "Prediksi seluruh data": "09_prediksi_seluruh_data_recursive.csv",
-    "Evaluasi recursive": "10_evaluasi_prediksi_recursive.json",
-    "Hasil evaluasi recursive": "10_hasil_evaluasi_recursive.csv",
-    "Analisis kesalahan bulanan": "11_analisis_kesalahan_recursive.csv",
+    "Prediksi data uji one-step-ahead": "09_prediksi_seluruh_data_one_step.csv",
+    "Evaluasi Model Akhir": "10_evaluasi_model_akhir.json",
+    "Hasil evaluasi one-step-ahead": "10_hasil_evaluasi_one_step.csv",
+    "Analisis kesalahan bulanan": "11_analisis_kesalahan_one_step.csv",
     "Kesalahan terbesar": "11_kesalahan_prediksi_terbesar.csv",
-    "Ringkasan kesalahan": "11_ringkasan_kesalahan_recursive.json",
+    "Ringkasan kesalahan": "11_ringkasan_kesalahan_one_step.json",
     "Model final": "12_model_xgboost_final.joblib",
     "Metadata model final": "12_metadata_model_final.json",
     "Laporan pemeriksaan": "13_laporan_pemeriksaan_final.json",
+    "Laporan tabel tuning dan prediksi": "15_laporan_tuning_prediksi.xlsx",
 }
 
 
@@ -149,42 +153,33 @@ def tampilkan_metrik(data):
 # ============================================================
 
 FITUR_KALENDER = [
-    "hari_dalam_minggu_sin",
-    "hari_dalam_minggu_cos",
-    "hari_tahun_sin",
-    "hari_tahun_cos",
-    "akhir_pekan"
+    "tahun",
+    "bulan",
+    "hari",
+    "hari_dalam_minggu",
+    "minggu_ke",
+    "akhir_pekan",
 ]
 
 FITUR_HISTORIS = [
     "lag_1",
     "lag_7",
     "rolling_mean_7",
-    "rolling_mean_14"
+    "rolling_mean_14",
 ]
 
 FITUR_MODEL = FITUR_KALENDER + FITUR_HISTORIS
 
+
 def buat_fitur_kalender(tanggal):
     tanggal = pd.Timestamp(tanggal)
-
-    hari_dalam_minggu = tanggal.dayofweek
-    hari_ke = tanggal.dayofyear
-
     return {
-        "hari_dalam_minggu_sin": np.sin(
-            2 * np.pi * hari_dalam_minggu / 7
-        ),
-        "hari_dalam_minggu_cos": np.cos(
-            2 * np.pi * hari_dalam_minggu / 7
-        ),
-        "hari_tahun_sin": np.sin(
-            2 * np.pi * hari_ke / 365.25
-        ),
-        "hari_tahun_cos": np.cos(
-            2 * np.pi * hari_ke / 365.25
-        ),
-        "akhir_pekan": int(hari_dalam_minggu >= 5)
+        "tahun": int(tanggal.year),
+        "bulan": int(tanggal.month),
+        "hari": int(tanggal.day),
+        "hari_dalam_minggu": int(tanggal.dayofweek),
+        "minggu_ke": int(tanggal.isocalendar().week),
+        "akhir_pekan": int(tanggal.dayofweek >= 5),
     }
 
 
@@ -207,6 +202,361 @@ def hitung_metrik(y_asli, y_prediksi):
         "MSE": float(mse),
         "R2": float(r2_score(y_asli, y_prediksi)),
     }
+
+
+# ============================================================
+# LAPORAN EXCEL: TABEL TUNING + PREDIKSI 7 HARI
+# ============================================================
+
+PARAMETER_LAPORAN = [
+    "n_estimators",
+    "max_depth",
+    "learning_rate",
+    "subsample",
+    "colsample_bytree",
+    "min_child_weight",
+    "reg_lambda",
+    "random_state",
+    "objective",
+]
+
+# Nilai efektif parameter default XGBoost yang dipakai model awal.
+# Model awal hanya menetapkan objective, random_state, dan n_jobs;
+# parameter lain mengikuti default estimator XGBRegressor.
+DEFAULT_PARAMETER_XGBOOST = {
+    "n_estimators": 100,
+    "max_depth": 6,
+    "learning_rate": 0.3,
+    "subsample": 1.0,
+    "colsample_bytree": 1.0,
+    "min_child_weight": 1,
+    "reg_lambda": 1.0,
+    "random_state": 42,
+    "objective": "reg:squarederror",
+}
+
+
+def _nilai_excel(nilai):
+    """Mengubah nilai parameter NumPy/Python menjadi nilai Excel."""
+    if isinstance(nilai, np.generic):
+        return nilai.item()
+    if nilai is None:
+        return "-"
+    return nilai
+
+
+def buat_data_tabel_laporan(
+    kapasitas_bus=None,
+    headway_menit=None,
+    waktu_putaran_menit=None,
+    armada_tersedia=None,
+):
+    """Menyusun dua tabel laporan dari hasil training aktual aplikasi."""
+    file_model_awal = FOLDER_OUTPUT / "07_model_xgboost_awal.joblib"
+    file_model_tuning = FOLDER_OUTPUT / "08_model_xgboost_terbaik.joblib"
+    file_metrik_awal = FOLDER_OUTPUT / "07_evaluasi_model_awal.json"
+    file_metrik_tuning = FOLDER_OUTPUT / "08_evaluasi_model_tuning.json"
+    file_evaluasi_one_step = FOLDER_OUTPUT / "10_hasil_evaluasi_one_step.csv"
+    file_model_final = FOLDER_OUTPUT / "12_model_xgboost_final.joblib"
+    file_data_historis = FOLDER_OUTPUT / "03_target_validasi.csv"
+
+    file_wajib = [
+        file_model_awal,
+        file_model_tuning,
+        file_metrik_awal,
+        file_metrik_tuning,
+        file_evaluasi_one_step,
+        file_model_final,
+        file_data_historis,
+    ]
+    belum_ada = [file.name for file in file_wajib if not file.exists()]
+    if belum_ada:
+        raise FileNotFoundError(
+            "Laporan belum dapat dibuat. Jalankan Model Awal, Tuning 3-Fold, "
+            "dan Model Akhir terlebih dahulu. File belum tersedia: "
+            + ", ".join(belum_ada)
+        )
+
+    model_awal = joblib.load(file_model_awal)
+    model_tuning = joblib.load(file_model_tuning)
+    with open(file_metrik_awal, "r", encoding="utf-8") as f:
+        metrik_awal = json.load(f)
+    with open(file_metrik_tuning, "r", encoding="utf-8") as f:
+        metrik_tuning = json.load(f)
+
+    parameter_awal = model_awal.get_params()
+    parameter_tuning = model_tuning.get_params()
+
+    baris_tuning = []
+    for nomor, nama_parameter in enumerate(PARAMETER_LAPORAN, start=1):
+        nilai_default = parameter_awal.get(nama_parameter)
+        # get_params() pada XGBoost dapat mengembalikan None untuk parameter
+        # yang tidak ditulis eksplisit, walaupun estimator memakai nilai default.
+        if nilai_default is None:
+            nilai_default = DEFAULT_PARAMETER_XGBOOST[nama_parameter]
+
+        nilai_tuning = parameter_tuning.get(nama_parameter)
+        if nilai_tuning is None:
+            nilai_tuning = DEFAULT_PARAMETER_XGBOOST[nama_parameter]
+
+        baris_tuning.append({
+            "No": nomor,
+            "Parameter": nama_parameter,
+            "Default": _nilai_excel(nilai_default),
+            "Tuning": _nilai_excel(nilai_tuning),
+        })
+
+    for nomor, nama_metrik in enumerate(["MAE", "MSE", "RMSE", "R2"], start=10):
+        baris_tuning.append({
+            "No": nomor,
+            "Parameter": "R²" if nama_metrik == "R2" else nama_metrik,
+            "Default": float(metrik_awal[nama_metrik]),
+            "Tuning": float(metrik_tuning[nama_metrik]),
+        })
+
+    tabel_tuning = pd.DataFrame(
+        baris_tuning,
+        columns=["No", "Parameter", "Default", "Tuning"],
+    )
+
+    # Metrik laporan menggunakan seluruh data uji 20% dengan metode one-step-ahead.
+    evaluasi = pd.read_csv(file_evaluasi_one_step)
+    kolom_wajib = [KOLOM_TANGGAL, KOLOM_TARGET, "prediksi_one_step"]
+    kolom_hilang = [kolom for kolom in kolom_wajib if kolom not in evaluasi.columns]
+    if kolom_hilang:
+        raise ValueError(
+            "Kolom pada hasil evaluasi one-step-ahead tidak lengkap: "
+            + ", ".join(kolom_hilang)
+        )
+
+    evaluasi[KOLOM_TANGGAL] = pd.to_datetime(evaluasi[KOLOM_TANGGAL])
+    evaluasi = evaluasi.sort_values(KOLOM_TANGGAL).copy()
+    if len(evaluasi) != 198:
+        raise ValueError(
+            f"Jumlah data evaluasi one-step adalah {len(evaluasi)}, "
+            "sedangkan data uji 20% yang diharapkan berjumlah 198."
+        )
+
+    aktual_uji = evaluasi[KOLOM_TARGET].astype(float).to_numpy()
+    prediksi_uji = evaluasi["prediksi_one_step"].astype(float).to_numpy()
+    metrik_7_hari = hitung_metrik(aktual_uji, prediksi_uji)
+
+    # Prediksi masa depan dibuat dari model final dan seluruh data historis.
+    model_final = joblib.load(file_model_final)
+    df_historis = pd.read_csv(file_data_historis)
+    # Prediksi khusus 1–7 Oktober 2026. Fungsi akan membuat prediksi
+    # recursive sesuai riwayat terakhir dataset (30 September 2026),
+    # lalu hanya mengembalikan tujuh tanggal Oktober yang diminta.
+    hasil_prediksi_depan = prediksi_7_hari_ke_depan(
+        model_final,
+        df_historis,
+        tanggal_mulai="2026-10-01",
+    )
+
+    kolom_prediksi_wajib = [
+        "tanggal",
+        "prediksi_jumlah_penumpang",
+    ]
+    kolom_prediksi_hilang = [
+        kolom for kolom in kolom_prediksi_wajib
+        if kolom not in hasil_prediksi_depan.columns
+    ]
+    if kolom_prediksi_hilang:
+        raise ValueError(
+            "Kolom prediksi masa depan tidak lengkap: "
+            + ", ".join(kolom_prediksi_hilang)
+        )
+    if len(hasil_prediksi_depan) != 7:
+        raise ValueError(
+            f"Prediksi masa depan menghasilkan {len(hasil_prediksi_depan)} hari; "
+            "seharusnya tepat 7 hari."
+        )
+
+    tanggal_prediksi = pd.to_datetime(
+        hasil_prediksi_depan["tanggal"]
+    )
+    nilai_prediksi_depan = hasil_prediksi_depan[
+        "prediksi_jumlah_penumpang"
+    ].astype(float).to_numpy()
+
+    # Metode pembanding: rata-rata historis berdasarkan hari dalam minggu.
+    # Ini merupakan estimasi/prediksi pembanding, bukan observasi aktual lembaga.
+    df_historis_estimasi = df_historis[
+        [KOLOM_TANGGAL, KOLOM_TARGET]
+    ].copy()
+    df_historis_estimasi[KOLOM_TANGGAL] = pd.to_datetime(
+        df_historis_estimasi[KOLOM_TANGGAL], errors="coerce"
+    )
+    df_historis_estimasi[KOLOM_TARGET] = pd.to_numeric(
+        df_historis_estimasi[KOLOM_TARGET], errors="coerce"
+    )
+    df_historis_estimasi = df_historis_estimasi.dropna(
+        subset=[KOLOM_TANGGAL, KOLOM_TARGET]
+    )
+    df_historis_estimasi["hari_dalam_minggu"] = (
+        df_historis_estimasi[KOLOM_TANGGAL].dt.dayofweek
+    )
+    rata_rata_hari = df_historis_estimasi.groupby(
+        "hari_dalam_minggu"
+    )[KOLOM_TARGET].mean()
+    rata_rata_umum = float(
+        df_historis_estimasi[KOLOM_TARGET].mean()
+    )
+    estimasi_aktual_depan = np.array([
+        float(rata_rata_hari.get(tanggal.dayofweek, rata_rata_umum))
+        for tanggal in tanggal_prediksi
+    ])
+
+    rekomendasi = []
+    parameter_operasional_lengkap = (
+        kapasitas_bus is not None
+        and headway_menit is not None
+        and waktu_putaran_menit is not None
+        and armada_tersedia is not None
+        and kapasitas_bus > 0
+        and headway_menit > 0
+        and waktu_putaran_menit > 0
+        and armada_tersedia >= 0
+    )
+
+    for nilai_prediksi in nilai_prediksi_depan:
+        if parameter_operasional_lengkap:
+            hasil_rekomendasi = hitung_rekomendasi_layanan(
+                prediksi_penumpang=max(0, int(round(nilai_prediksi))),
+                kapasitas_bus=int(kapasitas_bus),
+                headway_menit=float(headway_menit),
+                waktu_putaran_menit=float(waktu_putaran_menit),
+                armada_tersedia=int(armada_tersedia),
+            )
+            teks_rekomendasi = (
+                f"Kebutuhan armada: {hasil_rekomendasi['kebutuhan_armada']}; "
+                f"{hasil_rekomendasi['status_armada']}; "
+                f"{hasil_rekomendasi['status_kapasitas']}"
+            )
+        else:
+            teks_rekomendasi = (
+                "Isi parameter operasional untuk menghitung rekomendasi"
+            )
+        rekomendasi.append(teks_rekomendasi)
+
+    # Rekomendasi dibuat multiline agar teks panjang membungkus ke bawah
+    # di dalam sel yang sama, bukan menambah tabel baru.
+    rekomendasi_multiline = []
+    for teks in rekomendasi:
+        bagian = [bag.strip() for bag in str(teks).split(";") if bag.strip()]
+        rekomendasi_multiline.append("\n".join(bagian))
+
+    tabel_prediksi = pd.DataFrame({
+        "Tanggal": tanggal_prediksi.dt.strftime("%Y-%m-%d"),
+        "XGBoost": np.round(nilai_prediksi_depan, 2),
+        "Estimasi Aktual": np.round(estimasi_aktual_depan, 2),
+        "Rekomendasi": rekomendasi_multiline,
+    })
+
+    # Metrik berasal dari seluruh 198 baris data uji (20%) dengan metode one-step-ahead.
+    # Label metrik berada di kolom XGBoost, nilainya pada kolom pembanding,
+    # dan kolom Tanggal diberi tanda "-" sesuai format yang diminta.
+    for nama_metrik in ["MAE", "MSE", "RMSE", "R2"]:
+        label_metrik = "R² (uji 20%)" if nama_metrik == "R2" else f"{nama_metrik} (uji 20%)"
+        tabel_prediksi.loc[len(tabel_prediksi)] = {
+            "Tanggal": "-",
+            "XGBoost": label_metrik,
+            "Estimasi Aktual": float(metrik_7_hari[nama_metrik]),
+            "Rekomendasi": "",
+        }
+
+    return tabel_tuning, tabel_prediksi
+
+
+def buat_file_excel_laporan(tabel_tuning, tabel_prediksi):
+    """Membuat Excel dengan dua sheet dan tabel mengikuti format template."""
+    workbook = Workbook()
+    ws_tuning = workbook.active
+    ws_tuning.title = "Hasil Tuning Parameter"
+    ws_prediksi = workbook.create_sheet("Hasil Prediksi dgn Data Aktual")
+
+    warna_header = "1F4E78"
+    warna_metric = "D9EAF7"
+    warna_judul = "17365D"
+    garis = Side(style="thin", color="B7C9D6")
+
+    def format_sheet(ws, judul, headers, data_rows, widths):
+        jumlah_kolom = len(headers)
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=jumlah_kolom)
+        cell_judul = ws.cell(row=1, column=1, value=judul)
+        cell_judul.font = Font(bold=True, color="FFFFFF", size=13)
+        cell_judul.fill = PatternFill("solid", fgColor=warna_judul)
+        cell_judul.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 28
+
+        for col, header in enumerate(headers, start=1):
+            cell = ws.cell(row=3, column=col, value=header)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor=warna_header)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = Border(left=garis, right=garis, top=garis, bottom=garis)
+
+        for row_idx, row in enumerate(data_rows, start=4):
+            # Pada tabel prediksi, label metrik berada di kolom XGBoost
+            # (kolom ke-2), sedangkan nilainya berada di kolom Aktual.
+            label_metric = str(row[1]).strip() if len(row) == 4 else str(row[0]).strip()
+            is_metric = (
+                label_metric in {"MAE", "MSE", "RMSE", "R²"}
+                or label_metric.startswith(("MAE (", "MSE (", "RMSE (", "R² ("))
+            )
+            for col_idx, value in enumerate(row, start=1):
+                cell = ws.cell(row=row_idx, column=col_idx, value=value)
+                cell.border = Border(left=garis, right=garis, top=garis, bottom=garis)
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+                if is_metric:
+                    cell.fill = PatternFill("solid", fgColor=warna_metric)
+                    cell.font = Font(bold=True)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    cell.number_format = "#,##0.00"
+
+            # Tinggikan baris rekomendasi sesuai jumlah baris teks agar
+            # seluruh rekomendasi terbaca dalam satu sel Excel.
+            if jumlah_kolom == 4 and headers[0] == "Tanggal" and len(row) == 4:
+                teks_rekomendasi = str(row[3] or "")
+                jumlah_baris_teks = max(1, teks_rekomendasi.count("\n") + 1)
+                ws.row_dimensions[row_idx].height = max(26, 18 * jumlah_baris_teks)
+            else:
+                ws.row_dimensions[row_idx].height = 24
+
+        for col_idx, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(col_idx)].width = width
+        ws.freeze_panes = "A4"
+        ws.auto_filter.ref = f"A3:{get_column_letter(jumlah_kolom)}{3 + len(data_rows)}"
+        ws.sheet_view.showGridLines = False
+
+    data_tuning = [
+        [row["No"], row["Parameter"], row["Default"], row["Tuning"]]
+        for _, row in tabel_tuning.iterrows()
+    ]
+    format_sheet(
+        ws_tuning,
+        "Hasil Tuning Parameter XGBoost",
+        ["No", "Parameter", "Default", "Tuning"],
+        data_tuning,
+        [8, 28, 24, 24],
+    )
+
+    data_prediksi = [
+        [row["Tanggal"], row["XGBoost"], row["Estimasi Aktual"], row["Rekomendasi"]]
+        for _, row in tabel_prediksi.iterrows()
+    ]
+    format_sheet(
+        ws_prediksi,
+        "Hasil Prediksi 7 Hari ke Depan (1–7 Oktober 2026)",
+        ["Tanggal", "XGBoost", "Estimasi Aktual", "Rekomendasi"],
+        data_prediksi,
+        [18, 22, 28, 62],
+    )
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    buffer.seek(0)
+    return buffer.getvalue()
 
 
 def jalankan_prapemrosesan(df_asli):
@@ -429,10 +779,9 @@ def jalankan_tuning(data):
         pred
     )
 
-    metrik["jenis_evaluasi"] = "Recursive multi-step"
-    metrik["jenis_evaluasi"] = "One-step-ahead"
+    metrik["jenis_evaluasi"] = "One-step-ahead pada seluruh data uji 20%"
     metrik["metode_tuning"] = "GridSearchCV"
-    metrik["metode_prediksi"] = "Prediksi berantai"
+    metrik["metode_prediksi"] = "Fitur historis aktual pada setiap tanggal pengujian"
     metrik["metode_validasi"] = "TimeSeriesSplit"
     metrik["jumlah_fold"] = 3
     metrik["jumlah_kombinasi_parameter"] = len(
@@ -443,8 +792,8 @@ def jalankan_tuning(data):
     )
     metrik["parameter_terbaik"] = grid.best_params_
     metrik["sumber_fitur_historis"] = (
-    "Nilai aktual pada awal periode uji "
-    "dan hasil prediksi pada periode berikutnya"
+        "Nilai aktual historis digunakan untuk membentuk lag dan rolling "
+        "pada setiap tanggal pengujian (one-step-ahead)."
     )
 
     hasil = data["data_test"][
@@ -649,76 +998,44 @@ def prediksi_7_hari_ke_depan(
 
 
 def jalankan_model_terbaik(data, model_terbaik):
-    df = data["df"].sort_values(KOLOM_TANGGAL).reset_index(drop=True).copy()
+    """Evaluasi model terbaik secara one-step-ahead pada seluruh data uji 20%."""
     data_train = data["data_train"]
     data_test = data["data_test"]
 
-    tanggal_awal_test = data_test[KOLOM_TANGGAL].min()
-    X_semua = df[FITUR_MODEL].copy()
-    prediksi_semua = model_terbaik.predict(X_semua)
-
-    mask_sebelum_test = df[KOLOM_TANGGAL] < tanggal_awal_test
-    riwayat = df.loc[mask_sebelum_test, KOLOM_TARGET].astype(float).tolist()
-    if len(riwayat) < 14:
-        raise ValueError("Riwayat sebelum data uji kurang dari 14 hari.")
-
-    prediksi_recursive = []
-    for indeks in range(len(data_test)):
-        baris = data_test.iloc[indeks]
-        fitur_hari_ini = buat_fitur_kalender(
-            baris[KOLOM_TANGGAL]
-        )
-
-        fitur_hari_ini.update({
-            "lag_1": riwayat[-1],
-            "lag_7": riwayat[-7:][0],
-            "rolling_mean_7": np.mean(riwayat[-7:]),
-            "rolling_mean_14": np.mean(riwayat[-14:])
-        })
-        X_hari_ini = pd.DataFrame([fitur_hari_ini], columns=FITUR_MODEL)
-        nilai_prediksi = float(model_terbaik.predict(X_hari_ini)[0])
-        prediksi_recursive.append(nilai_prediksi)
-        riwayat.append(nilai_prediksi)
-
-    indeks_uji = df.index[df[KOLOM_TANGGAL].isin(data_test[KOLOM_TANGGAL])]
-    if len(indeks_uji) != len(prediksi_recursive):
-        raise ValueError("Jumlah prediksi recursive tidak sesuai.")
-    prediksi_semua[indeks_uji] = prediksi_recursive
-
-    hasil_semua = df[["nomor_urut", KOLOM_TANGGAL, KOLOM_TARGET]].copy()
-    hasil_semua["prediksi_xgboost_terbaik"] = prediksi_semua
-    hasil_semua["status_prediksi"] = "Prediksi in-sample"
-    hasil_semua.loc[
-        hasil_semua[KOLOM_TANGGAL] < data_train[KOLOM_TANGGAL].min(),
-        "status_prediksi"
-    ] = "Fitur historis belum lengkap"
-    hasil_semua.loc[
-        hasil_semua[KOLOM_TANGGAL].isin(data_test[KOLOM_TANGGAL]),
-        "status_prediksi"
-    ] = "Prediksi berantai"
-    hasil_semua["selisih_prediksi"] = (
-        hasil_semua[KOLOM_TARGET] - hasil_semua["prediksi_xgboost_terbaik"]
-    )
-    hasil_semua["kesalahan_absolut"] = hasil_semua["selisih_prediksi"].abs()
-
-    if len(hasil_semua) != len(df) or hasil_semua["prediksi_xgboost_terbaik"].isna().any():
-        raise ValueError("Hasil prediksi seluruh data tidak valid.")
-    simpan_csv(hasil_semua, "09_prediksi_seluruh_data_recursive.csv")
-
-    y_aktual = data_test[KOLOM_TARGET].reset_index(drop=True)
-    y_pred = pd.Series(prediksi_recursive)
-    metrik = hitung_metrik(y_aktual, y_pred)
+    # X_test sudah dibentuk dari lag dan rolling aktual yang tersedia
+    # pada masing-masing tanggal pengujian. Tidak memakai prediksi hari sebelumnya.
+    prediksi_uji = model_terbaik.predict(data["X_test"])
+    metrik = hitung_metrik(data["y_test"], prediksi_uji)
+    metrik.update({
+        "jenis_evaluasi": "One-step-ahead pada seluruh data uji 20%",
+        "metode_fitur_historis": "Nilai aktual historis",
+        "jumlah_data_uji": int(len(data_test)),
+        "tanggal_awal_uji": str(data_test[KOLOM_TANGGAL].min().date()),
+        "tanggal_akhir_uji": str(data_test[KOLOM_TANGGAL].max().date()),
+    })
 
     evaluasi = data_test[["nomor_urut", KOLOM_TANGGAL, KOLOM_TARGET]].copy()
-    evaluasi["prediksi_recursive"] = y_pred.values
-    evaluasi["selisih_prediksi"] = evaluasi[KOLOM_TARGET] - evaluasi["prediksi_recursive"]
+    evaluasi["prediksi_one_step"] = prediksi_uji
+    evaluasi["selisih_prediksi"] = evaluasi[KOLOM_TARGET] - evaluasi["prediksi_one_step"]
     evaluasi["kesalahan_absolut"] = evaluasi["selisih_prediksi"].abs()
-    simpan_json(metrik, "10_evaluasi_prediksi_recursive.json")
-    simpan_csv(evaluasi, "10_hasil_evaluasi_recursive.csv")
+    simpan_json(metrik, "10_evaluasi_model_akhir.json")
+    simpan_csv(evaluasi, "10_hasil_evaluasi_one_step.csv")
 
+    # Simpan prediksi seluruh periode pengujian dengan penanda metode yang jelas.
+    hasil_semua = data["df_model"][["nomor_urut", KOLOM_TANGGAL, KOLOM_TARGET]].copy()
+    hasil_semua["prediksi_xgboost"] = np.nan
+    hasil_semua["status_prediksi"] = "Data historis/pelatihan"
+    mask_uji = hasil_semua[KOLOM_TANGGAL].isin(data_test[KOLOM_TANGGAL])
+    hasil_semua.loc[mask_uji, "prediksi_xgboost"] = prediksi_uji
+    hasil_semua.loc[mask_uji, "status_prediksi"] = "Evaluasi one-step-ahead"
+    hasil_semua["selisih_prediksi"] = hasil_semua[KOLOM_TARGET] - hasil_semua["prediksi_xgboost"]
+    hasil_semua["kesalahan_absolut"] = hasil_semua["selisih_prediksi"].abs()
+    simpan_csv(hasil_semua, "09_prediksi_seluruh_data_one_step.csv")
+
+    # Analisis kesalahan memakai prediksi one-step pada seluruh 198 data uji.
     analisis = evaluasi.copy()
     analisis[KOLOM_TANGGAL] = pd.to_datetime(analisis[KOLOM_TANGGAL])
-    analisis["bias_prediksi"] = analisis["prediksi_recursive"] - analisis[KOLOM_TARGET]
+    analisis["bias_prediksi"] = analisis["prediksi_one_step"] - analisis[KOLOM_TARGET]
     analisis["bulan"] = analisis[KOLOM_TANGGAL].dt.to_period("M").astype(str)
 
     bulanan = (
@@ -726,21 +1043,16 @@ def jalankan_model_terbaik(data, model_terbaik):
         .agg(
             jumlah_data=(KOLOM_TANGGAL, "count"),
             rata_rata_aktual=(KOLOM_TARGET, "mean"),
-            rata_rata_prediksi=("prediksi_recursive", "mean"),
+            rata_rata_prediksi=("prediksi_one_step", "mean"),
             MAE=("kesalahan_absolut", "mean"),
             RMSE=("bias_prediksi", lambda x: np.sqrt(np.mean(x ** 2))),
             rata_rata_bias=("bias_prediksi", "mean"),
         )
         .reset_index()
     )
-    terbesar = (
-        analisis.sort_values("kesalahan_absolut", ascending=False)
-        .head(10)[[
-            KOLOM_TANGGAL, KOLOM_TARGET, "prediksi_recursive",
-            "bias_prediksi", "kesalahan_absolut"
-        ]]
-        .copy()
-    )
+    terbesar = analisis.sort_values("kesalahan_absolut", ascending=False).head(10)[[
+        KOLOM_TANGGAL, KOLOM_TARGET, "prediksi_one_step", "bias_prediksi", "kesalahan_absolut"
+    ]].copy()
 
     bias_rata = float(analisis["bias_prediksi"].mean())
     if bias_rata > 0:
@@ -752,73 +1064,71 @@ def jalankan_model_terbaik(data, model_terbaik):
 
     ringkasan = {
         "jumlah_data_evaluasi": int(len(analisis)),
+        "MAE": float(metrik["MAE"]),
+        "MSE": float(metrik["MSE"]),
+        "RMSE": float(metrik["RMSE"]),
+        "R2": float(metrik["R2"]),
         "rata_rata_bias_prediksi": bias_rata,
         "rata_rata_bias_absolut": float(analisis["bias_prediksi"].abs().mean()),
         "jumlah_overpredict": int((analisis["bias_prediksi"] > 0).sum()),
         "jumlah_underpredict": int((analisis["bias_prediksi"] < 0).sum()),
         "jumlah_prediksi_tepat": int((analisis["bias_prediksi"] == 0).sum()),
         "kecenderungan_model": kecenderungan,
+        "metode_evaluasi": "One-step-ahead menggunakan fitur historis aktual",
     }
-    simpan_csv(bulanan, "11_analisis_kesalahan_recursive.csv")
+    simpan_csv(bulanan, "11_analisis_kesalahan_one_step.csv")
     simpan_csv(terbesar, "11_kesalahan_prediksi_terbesar.csv")
-    simpan_json(ringkasan, "11_ringkasan_kesalahan_recursive.json")
+    simpan_json(ringkasan, "11_ringkasan_kesalahan_one_step.json")
 
-    # ============================================================
-    # PELATIHAN MODEL FINAL MENGGUNAKAN SELURUH DATA
-    # ============================================================
-
+    # Model final dilatih ulang menggunakan seluruh data berfitur.
     parameter = model_terbaik.get_params()
-
     model_final = XGBRegressor(**parameter)
-
     model_final.fit(
         data["df_model"][FITUR_MODEL],
         data["df_model"][KOLOM_TARGET]
     )
 
     file_model = FOLDER_OUTPUT / "12_model_xgboost_final.joblib"
-
     joblib.dump(model_final, file_model)
     metadata = {
-            "nama_model": "XGBoost Regression",
-            "nama_file_model": file_model.name,
-            "jenis_prediksi": "Recursive time-series prediction",
-            "jumlah_fitur": len(FITUR_MODEL),
-            "daftar_fitur": FITUR_MODEL,
-            "parameter_model": {
-                "n_estimators": int(parameter["n_estimators"]),
-                "max_depth": int(parameter["max_depth"]),
-                "learning_rate": float(parameter["learning_rate"]),
-                "subsample": float(parameter["subsample"]),
-                "objective": parameter["objective"],
-            },
-            "hasil_evaluasi_recursive": metrik,
-            "periode_pengujian": {
-                "tanggal_awal": str(data_test[KOLOM_TANGGAL].min().date()),
-                "tanggal_akhir": str(data_test[KOLOM_TANGGAL].max().date()),
-                "jumlah_data_uji": int(len(data_test)),
-            },
-        }
+        "nama_model": "XGBoost Regression",
+        "nama_file_model": file_model.name,
+        "jenis_evaluasi": "One-step-ahead pada data uji 20%",
+        "jenis_prediksi_masa_depan": "Recursive forecasting 7 hari",
+        "jumlah_fitur": len(FITUR_MODEL),
+        "daftar_fitur": FITUR_MODEL,
+        "parameter_model": {
+            "n_estimators": int(parameter["n_estimators"]),
+            "max_depth": int(parameter["max_depth"]),
+            "learning_rate": float(parameter["learning_rate"]),
+            "subsample": float(parameter["subsample"]),
+            "objective": parameter["objective"],
+        },
+        "hasil_evaluasi_one_step": metrik,
+        "periode_pengujian": {
+            "tanggal_awal": str(data_test[KOLOM_TANGGAL].min().date()),
+            "tanggal_akhir": str(data_test[KOLOM_TANGGAL].max().date()),
+            "jumlah_data_uji": int(len(data_test)),
+        },
+    }
     simpan_json(metadata, "12_metadata_model_final.json")
 
     model_simpan = joblib.load(file_model)
     if model_simpan.n_features_in_ != len(FITUR_MODEL):
         raise ValueError("Jumlah fitur model final tidak sesuai.")
-    
-    # Verifikasi model final yang telah disimpan
     if not np.allclose(
         model_final.predict(data["X_test"].iloc[:5]),
         model_simpan.predict(data["X_test"].iloc[:5]),
         rtol=1e-5,
-        atol=1e-5
+        atol=1e-5,
     ):
-        raise ValueError(
-            "Prediksi model tersimpan berbeda dari model final."
-        )
+        raise ValueError("Prediksi model tersimpan berbeda dari model final.")
 
-    # ============================================================
-    # PREDIKSI 7 HARI KE DEPAN
-    # ============================================================
+    # Prediksi 7 hari masa depan tetap recursive, terpisah dari evaluasi.
+    hasil_prediksi_depan = prediksi_7_hari_ke_depan(
+        model_final,
+        data["df"][[KOLOM_TANGGAL, KOLOM_TARGET]],
+    )
 
     file_wajib = [
         "02_data_terurut.csv", "03_target_validasi.csv",
@@ -827,13 +1137,11 @@ def jalankan_model_terbaik(data, model_terbaik):
         "07_prediksi_model_awal.csv", "07_evaluasi_model_awal.json",
         "07_model_xgboost_awal.joblib", "08_prediksi_model_tuning.csv",
         "08_evaluasi_model_tuning.json", "08_hasil_grid_search.csv",
-        "08_model_xgboost_terbaik.joblib",
-        "09_prediksi_seluruh_data_recursive.csv",
-        "10_evaluasi_prediksi_recursive.json", "10_hasil_evaluasi_recursive.csv",
-        "11_analisis_kesalahan_recursive.csv",
-        "11_kesalahan_prediksi_terbesar.csv",
-        "11_ringkasan_kesalahan_recursive.json",
-        "12_model_xgboost_final.joblib", "12_metadata_model_final.json",
+        "08_model_xgboost_terbaik.joblib", "09_prediksi_seluruh_data_one_step.csv",
+        "10_evaluasi_model_akhir.json", "10_hasil_evaluasi_one_step.csv",
+        "11_analisis_kesalahan_one_step.csv", "11_kesalahan_prediksi_terbesar.csv",
+        "11_ringkasan_kesalahan_one_step.json", "12_model_xgboost_final.joblib",
+        "12_metadata_model_final.json", "14_prediksi_7_hari_ke_depan.csv",
     ]
     missing = [name for name in file_wajib if not (FOLDER_OUTPUT / name).exists()]
     laporan = {
@@ -843,16 +1151,14 @@ def jalankan_model_terbaik(data, model_terbaik):
         "file_tidak_tersedia": missing,
         "jumlah_fitur_model": int(model_simpan.n_features_in_),
         "jumlah_fitur_data": len(FITUR_MODEL),
+        "metode_evaluasi": "One-step-ahead dengan fitur historis aktual",
+        "metode_prediksi_masa_depan": "Recursive forecasting 7 hari",
         "verifikasi_model": "Berhasil",
-        "verifikasi_prediksi": "Berhasil",
-        "status_pemeriksaan": "Lengkap" if not missing else "Belum lengkap",
+        "verifikasi_prediksi": "Berhasil" if len(hasil_prediksi_depan) == 7 else "Perlu diperiksa",
+        "status_pemeriksaan": "Lengkap" if not missing and len(hasil_prediksi_depan) == 7 else "Belum lengkap",
     }
     simpan_json(laporan, "13_laporan_pemeriksaan_final.json")
     return metrik, laporan
-
-# ============================================================
-# FUNGSI REKOMENDASI LAYANAN
-# ============================================================
 
 def hitung_rekomendasi_layanan(
     prediksi_penumpang,
@@ -1032,6 +1338,18 @@ if st.session_state.get("df_dataset_upload") is None:
             upload_bytes_awal = file_dataset_awal.getvalue()
             df_upload_awal = pd.read_excel(file_dataset_awal)
 
+            # Normalisasi khusus nama moda Transjakarta pada Data Awal.
+            # TRANSJAKARTA / Transjakarta / transjakarta menjadi satu label: transjakarta.
+            if "jenis_moda" in df_upload_awal.columns:
+                df_upload_awal["jenis_moda"] = df_upload_awal["jenis_moda"].apply(
+                    lambda nilai: (
+                        "transjakarta"
+                        if isinstance(nilai, str)
+                        and nilai.strip().casefold() == "transjakarta"
+                        else nilai
+                    )
+                )
+
             kolom_wajib = [
                 KOLOM_TANGGAL,
                 KOLOM_TARGET,
@@ -1145,10 +1463,11 @@ def tampilkan_kartu_fitur():
     """, unsafe_allow_html=True)
 
     fitur = [
-        ("Hari Sin", "hari_dalam_minggu_sin", "Kalender"),
-        ("Hari Cos", "hari_dalam_minggu_cos", "Kalender"),
-        ("Tahun Sin", "hari_tahun_sin", "Kalender"),
-        ("Tahun Cos", "hari_tahun_cos", "Kalender"),
+        ("Tahun", "tahun", "Kalender"),
+        ("Bulan", "bulan", "Kalender"),
+        ("Hari", "hari", "Kalender"),
+        ("Hari dalam Minggu", "hari_dalam_minggu", "Kalender"),
+        ("Minggu ke-", "minggu_ke", "Kalender"),
         ("Akhir Pekan", "akhir_pekan", "Kalender"),
         ("Lag 1", "lag_1", "Historis"),
         ("Lag 7", "lag_7", "Historis"),
@@ -1158,8 +1477,7 @@ def tampilkan_kartu_fitur():
 
     st.subheader("Konfigurasi Fitur Model")
     st.caption(
-        "Sembilan fitur prediktor yang digunakan "
-        "dalam model XGBoost Regression."
+        "Sepuluh fitur prediktor: enam fitur kalender dan empat fitur historis."
     )
 
     kolom = st.columns(3)
@@ -1440,9 +1758,8 @@ with st.sidebar:
         ("📊 Pembagian Data 80:20", "Pembagian Data 80:20"),
         ("⊖ Model Awal", "Model Awal"),
         ("🔬 Tuning 3-Fold", "Tuning 3-Fold"),
-        ("🏆 Model Terbaik", "Model Terbaik"),
+        ("🏆 Model Akhir", "Model Akhir"),
         ("📊 Perbandingan Model", "Perbandingan Model"),
-        ("🔮 Prediksi Recursive", "Prediksi Recursive"),
         ("🚌 Rekomendasi Layanan", "Rekomendasi Layanan"),
         ("📉 Analisis Kesalahan", "Analisis Kesalahan"),
         ("📂 File Hasil", "File Hasil"),
@@ -1486,7 +1803,7 @@ if menu == "Beranda":
     st.info(
         "Alur: Dataset → Prapemrosesan → Fitur Historis → "
         "Split 80:20 → Model Awal → Evaluasi → "
-        "Tuning 3-Fold → Model Terbaik → Evaluasi Recursive."
+        "Tuning 3-Fold → Model Akhir → Analisis Kesalahan."
     )
 
     col1, = st.columns(1)
@@ -1523,7 +1840,7 @@ elif menu == "Jalankan Training":
     st.title("Jalankan XGBoost Regression")
     st.write(
         "Unggah dataset Excel, lalu jalankan setiap tahap secara berurutan. "
-        "Model Awal, Tuning 3-Fold, dan Model Terbaik dijalankan terpisah."
+        "Model Awal, Tuning 3-Fold, dan Model Akhir dijalankan terpisah."
     )
 
     df_dataset_upload = st.session_state["df_dataset_upload"]
@@ -1787,13 +2104,13 @@ elif menu == "Jalankan Training":
                 )
 
         st.divider()
-        st.subheader("Tahap 4 — Model Terbaik dan Prediksi Recursive")
+        st.subheader("Tahap 4 — Model Akhir")
 
         if not st.session_state.get("tahap_tuning_selesai"):
             st.warning("Selesaikan Tuning 3-Fold terlebih dahulu.")
-        elif st.button("Jalankan Model Terbaik", use_container_width=True):
+        elif st.button("Jalankan Model Akhir", use_container_width=True):
             try:
-                with st.spinner("Menjalankan prediksi recursive, evaluasi, dan pemeriksaan model final..."):
+                with st.spinner("Menjalankan evaluasi one-step-ahead, prediksi 7 hari, dan pemeriksaan model final..."):
                     metrik_final, laporan_final = jalankan_model_terbaik(
                         st.session_state["data_pipeline"],
                         st.session_state["model_tuning"]
@@ -1882,41 +2199,42 @@ elif menu == "Jalankan Training":
         if st.session_state.get("tahap_model_terbaik_selesai"):
             st.success("Semua tahap selesai. File hasil dapat dilihat pada menu File Hasil.")
 
-elif menu == "Model Terbaik":
+elif menu == "Model Akhir":
 
-    st.title("Model Terbaik")
+    st.title("Model Akhir")
     st.write(
-        "Halaman ini menampilkan hasil evaluasi model XGBoost "
-        "terbaik setelah proses Tuning 3-Fold dan prediksi recursive."
+        "Halaman ini menampilkan evaluasi model XGBoost terbaik pada "
+        "seluruh data uji 20% menggunakan fitur historis aktual "
+        "(one-step-ahead), serta prediksi recursive untuk tujuh hari ke depan."
     )
 
     if not st.session_state.get("tahap_model_terbaik_selesai"):
 
         st.info(
-            "Model Terbaik belum dijalankan. "
+            "Model Akhir belum dijalankan. "
             "Buka menu Jalankan Training, selesaikan Tuning 3-Fold, "
-            "kemudian klik Jalankan Model Terbaik."
+            "kemudian klik Jalankan Model Akhir."
         )
 
     else:
 
-        st.subheader("Evaluasi Model Terbaik")
+        st.subheader("Evaluasi Model Akhir")
 
         metrik_final = st.session_state.get("metrik_model_final")
 
         if metrik_final is None:
             metrik_final = baca_json(
-                "10_evaluasi_prediksi_recursive.json"
+                "10_evaluasi_model_akhir.json"
             )
 
         if metrik_final:
             tampilkan_metrik(metrik_final)
         else:
-            st.warning("File evaluasi Model Terbaik belum tersedia.")
+            st.warning("File evaluasi Model Akhir belum tersedia.")
 
         st.divider()
 
-        st.subheader("Parameter Model Terbaik")
+        st.subheader("Parameter Model Akhir")
 
         metadata = baca_json("12_metadata_model_final.json")
 
@@ -1955,6 +2273,59 @@ elif menu == "Model Terbaik":
 
         else:
             st.warning("Metadata model final belum tersedia.")
+
+        st.divider()
+
+        st.subheader("Prediksi 7 Hari ke Depan")
+        st.caption(
+            "Evaluasi model di atas menggunakan seluruh data uji 20% dengan "
+            "fitur historis aktual. Tabel di bawah merupakan prediksi recursive "
+            "masa depan dan bukan data untuk menghitung metrik evaluasi. "
+            "Nilai aktual resmi hanya tersedia setelah data observasi diterbitkan."
+        )
+
+        tanggal_awal_prediksi = st.date_input(
+            "Tanggal awal prediksi",
+            value=pd.Timestamp("2026-10-01").date(),
+            help="Tanggal harus setelah tanggal terakhir pada dataset."
+        )
+
+        if st.button(
+            "Jalankan Prediksi 7 Hari",
+            type="primary",
+            key="jalankan_prediksi_model_akhir"
+        ):
+            try:
+                model_final = joblib.load(
+                    FOLDER_OUTPUT / "12_model_xgboost_final.joblib"
+                )
+                df_historis = baca_csv("03_target_validasi.csv")
+                if df_historis is None:
+                    raise ValueError("Data historis belum tersedia.")
+
+                prediksi_7_hari_ke_depan(
+                    model_final,
+                    df_historis,
+                    tanggal_mulai=tanggal_awal_prediksi
+                )
+                st.success("Prediksi 7 hari berhasil dibuat.")
+            except Exception as error:
+                st.error(f"Prediksi gagal dijalankan: {error}")
+
+        tampilkan_csv("14_prediksi_7_hari_ke_depan.csv")
+
+        file_prediksi_akhir = (
+            FOLDER_OUTPUT / "14_prediksi_7_hari_ke_depan.csv"
+        )
+        if file_prediksi_akhir.exists():
+            with open(file_prediksi_akhir, "rb") as file:  # noqa: SIM115
+                st.download_button(
+                    label="Download Prediksi 7 Hari ke Depan",
+                    data=file,
+                    file_name="prediksi_7_hari_ke_depan.csv",
+                    mime="text/csv",
+                    key="download_prediksi_model_akhir",
+                )
 
         st.divider()
 
@@ -2778,200 +3149,6 @@ elif menu == "Tuning 3-Fold":
 
 
 # ============================================================
-# MODEL TERBAIK
-# ============================================================
-
-elif menu == "Model Terbaik":
-
-    st.title("Model XGBoost Terbaik")
-
-    metadata = baca_json("12_metadata_model_final.json")
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.metric(
-            "Model",
-            metadata.get("model", "XGBoost")
-        )
-
-    with col2:
-        st.metric(
-            "Jumlah Data",
-            metadata.get("jumlah_data", "-")
-        )
-
-    with col3:
-        st.metric(
-            "Jumlah Fitur",
-            metadata.get("jumlah_fitur", "-")
-        )
-
-    evaluasi = baca_json(
-        "10_evaluasi_prediksi_recursive.json"
-    )
-
-    if metadata:
-        st.subheader("Informasi Model")
-
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            st.metric(
-                "Model",
-                metadata.get("model", "XGBoost")
-            )
-
-        with col2:
-            st.metric(
-                "Jumlah Data",
-                f"{metadata.get('jumlah_data', 0):,}"
-                if isinstance(
-                    metadata.get("jumlah_data"),
-                    (int, float)
-                )
-                else metadata.get("jumlah_data", "-")
-            )
-
-        with col3:
-            st.metric(
-                "Jumlah Fitur",
-                metadata.get("jumlah_fitur", "-")
-            )
-    
-    st.subheader("Evaluasi prediksi recursive")
-
-    tampilkan_metrik(evaluasi)
-
-    st.subheader("Laporan pemeriksaan model")
-
-    tampilkan_json(
-        "13_laporan_pemeriksaan_final.json"
-    )
-
-
-# ============================================================
-# PREDIKSI RECURSIVE
-# ============================================================
-
-elif menu == "Prediksi Recursive":
-
-    st.title("Prediksi Recursive")
-
-    st.success("UI konfigurasi fitur berhasil dipanggil!")
-
-    tampilkan_kartu_fitur()
-
-    st.write(
-        "Halaman ini menampilkan hasil prediksi seluruh "
-        "data dan hasil evaluasi pada data uji."
-    )
-
-    st.subheader("Prediksi Seluruh Data")
-
-    tampilkan_csv(
-        "09_prediksi_seluruh_data_recursive.csv"
-    )
-
-    st.subheader("Hasil Evaluasi Data Uji")
-
-    tampilkan_csv(
-        "10_hasil_evaluasi_recursive.csv"
-    )
-
-    st.subheader("Metrik Evaluasi Recursive")
-
-    metrik_recursive = baca_json(
-        "10_evaluasi_prediksi_recursive.json"
-    )
-
-    tampilkan_metrik(metrik_recursive)
-
-    if metrik_recursive:
-        # Kode metrik recursive yang sudah ada
-        st.metric(
-            "RMSE",
-            f"{metrik_recursive['RMSE']:.2f}"
-        )
-
-        # ==========================================
-        # PREDIKSI 7 HARI KE DEPAN
-        # ==========================================
-        st.divider()
-
-        st.subheader("Prediksi 7 Hari ke Depan")
-
-        tanggal_awal_prediksi = st.date_input(
-            "Tanggal awal prediksi",
-            value=(
-                pd.Timestamp.today().date()
-            ),
-            help=(
-                "Tanggal harus setelah tanggal "
-                "terakhir pada dataset."
-            )
-        )
-
-        if st.button(
-            "Jalankan Prediksi 7 Hari Kerja",
-            type="primary"
-        ):
-            try:
-
-                model_final = joblib.load(
-                    FOLDER_OUTPUT
-                    / "12_model_xgboost_final.joblib"
-                )
-
-                st.write("Fitur model tersimpan:")
-                st.write(model_final.get_booster().feature_names)
-
-                st.write("Fitur yang digunakan aplikasi:")
-                st.write(FITUR_MODEL)
-
-                df_historis = baca_csv(
-                    "03_target_validasi.csv"
-                )
-
-                if df_historis is None:
-                    raise ValueError(
-                        "Data historis belum tersedia."
-                    )
-
-                hasil_prediksi = (
-                    prediksi_7_hari_ke_depan(
-                        model_final,
-                        df_historis,
-                        tanggal_mulai=tanggal_awal_prediksi
-                    )
-                )
-
-                st.success(
-                    "Prediksi 7 hari kerja berhasil dibuat."
-                )
-
-            except Exception as error:
-                st.error(
-                    f"Prediksi gagal dijalankan: {error}"
-                )
-
-        tampilkan_csv(
-            "14_prediksi_7_hari_ke_depan.csv"
-        )
-
-        # Tombol Download Prediksi 7 Hari
-        file_prediksi = FOLDER_OUTPUT / "14_prediksi_7_hari_ke_depan.csv"
-
-        if file_prediksi.exists():
-            with open(file_prediksi, "rb") as file:
-                st.download_button(
-                    label="Download Prediksi 7 Hari ke Depan",
-                    data=file,
-                    file_name="prediksi_7_hari_ke_depan.csv",
-                    mime="text/csv"
-                )
-
-# ============================================================
 # ANALISIS KESALAHAN
 # ============================================================
 
@@ -2979,10 +3156,14 @@ elif menu == "Analisis Kesalahan":
 
     st.title("Analisis Kesalahan Prediksi")
 
+    st.caption(
+        "Analisis kesalahan dihitung dari seluruh data uji 20% "
+        "menggunakan prediksi one-step-ahead dan fitur historis aktual."
+    )
     st.subheader("Analisis Kesalahan Per Bulan")
 
     tampilkan_csv(
-        "11_analisis_kesalahan_recursive.csv"
+        "11_analisis_kesalahan_one_step.csv"
     )
 
     st.subheader("10 Kesalahan Prediksi Terbesar")
@@ -2991,10 +3172,10 @@ elif menu == "Analisis Kesalahan":
         "11_kesalahan_prediksi_terbesar.csv"
     )
 
-    st.subheader("Ringkasan Bias Prediksi")
+    st.subheader("Ringkasan Bias Prediksi pada Data Uji")
 
     ringkasan_kesalahan = baca_json(
-    "11_ringkasan_kesalahan_recursive.json"
+    "11_ringkasan_kesalahan_one_step.json"
     )
 
     col1, col2, col3, col4 = st.columns(4)
@@ -3205,6 +3386,109 @@ elif menu == "File Hasil":
         "File tersedia",
         f"{jumlah_ada} / {len(FILE_HASIL)}",
     )
+
+    st.divider()
+    st.subheader("Laporan Excel: Hasil Tuning dan Prediksi 7 Hari")
+    st.caption(
+        "Tabel tuning memuat nomor parameter dan metrik Model Awal vs Tuning. "
+        "Tabel prediksi menampilkan 1–7 November 2026. Aktual ditandai "
+        "Belum tersedia karena dataset berakhir September 2026. Metrik di "
+        "bawahnya berasal dari evaluasi 7 hari data uji, bukan dari tanggal "
+        "prediksi masa depan."
+    )
+
+    st.markdown("**Parameter operasional untuk kolom Rekomendasi**")
+    kolom_ops1, kolom_ops2, kolom_ops3, kolom_ops4 = st.columns(4)
+    with kolom_ops1:
+        kapasitas_bus_laporan = st.number_input(
+            "Kapasitas penumpang per bus", min_value=0, value=0, step=1,
+            key="laporan_kapasitas_bus"
+        )
+    with kolom_ops2:
+        headway_laporan = st.number_input(
+            "Headway (menit)", min_value=0.0, value=0.0, step=1.0,
+            key="laporan_headway"
+        )
+    with kolom_ops3:
+        waktu_putaran_laporan = st.number_input(
+            "Waktu putaran (menit)", min_value=0.0, value=0.0, step=5.0,
+            key="laporan_waktu_putaran"
+        )
+    with kolom_ops4:
+        armada_laporan = st.number_input(
+            "Armada tersedia", min_value=0, value=0, step=1,
+            key="laporan_armada"
+        )
+
+    try:
+        tabel_tuning_laporan, tabel_prediksi_laporan = buat_data_tabel_laporan(
+            kapasitas_bus=kapasitas_bus_laporan,
+            headway_menit=headway_laporan,
+            waktu_putaran_menit=waktu_putaran_laporan,
+            armada_tersedia=armada_laporan,
+        )
+
+        st.markdown("**Tabel Hasil Tuning Parameter XGBoost**")
+        st.dataframe(
+            tabel_tuning_laporan,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.markdown("**Tabel Hasil Prediksi 7 Hari ke Depan**")
+        st.caption(
+            "Periode prediksi: 1–7 Oktober 2026. Kolom Estimasi Aktual "
+            "menggunakan rata-rata historis pada hari dalam minggu yang sama; "
+            "bukan observasi aktual lembaga. Metrik evaluasi berasal dari 7 hari data uji."
+        )
+
+        # Tabel Streamlit native dengan teks rekomendasi dibungkus ke bawah
+        # dalam sel yang sama. Tidak membuat tabel rekomendasi terpisah.
+        tabel_prediksi_style = (
+            tabel_prediksi_laporan.style
+            .set_properties(
+                subset=["Rekomendasi"],
+                **{
+                    "white-space": "pre-wrap",
+                    "overflow-wrap": "anywhere",
+                    "min-width": "360px",
+                    "vertical-align": "top",
+                    "padding": "10px 12px",
+                },
+            )
+            .set_properties(
+                **{
+                    "vertical-align": "middle",
+                    "padding": "10px 12px",
+                }
+            )
+        )
+        st.table(tabel_prediksi_style)
+
+        # Ruang tambahan setelah tabel sebelum tombol download.
+        st.write("")
+        st.write("")
+
+        excel_laporan = buat_file_excel_laporan(
+            tabel_tuning_laporan,
+            tabel_prediksi_laporan,
+        )
+        st.download_button(
+            label="Download Laporan Excel Tuning dan Prediksi 7 Hari",
+            data=excel_laporan,
+            file_name="15_laporan_tuning_prediksi.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_laporan_tuning_prediksi",
+            use_container_width=True,
+        )
+
+        # Simpan laporan agar ikut masuk ke ZIP hasil training.
+        FOLDER_OUTPUT.mkdir(parents=True, exist_ok=True)
+        with open(FOLDER_OUTPUT / "15_laporan_tuning_prediksi.xlsx", "wb") as file_excel:
+            file_excel.write(excel_laporan)
+
+    except (FileNotFoundError, ValueError, KeyError) as error:
+        st.info(str(error))
 
     st.subheader("Download Hasil Training")
 

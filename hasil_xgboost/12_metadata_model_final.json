@@ -1,13 +1,15 @@
 {
     "nama_model": "XGBoost Regression",
     "nama_file_model": "12_model_xgboost_final.joblib",
-    "jenis_prediksi": "Recursive time-series prediction",
-    "jumlah_fitur": 9,
+    "jenis_evaluasi": "One-step-ahead pada data uji 20%",
+    "jenis_prediksi_masa_depan": "Recursive forecasting 7 hari",
+    "jumlah_fitur": 10,
     "daftar_fitur": [
-        "hari_dalam_minggu_sin",
-        "hari_dalam_minggu_cos",
-        "hari_tahun_sin",
-        "hari_tahun_cos",
+        "tahun",
+        "bulan",
+        "hari",
+        "hari_dalam_minggu",
+        "minggu_ke",
         "akhir_pekan",
         "lag_1",
         "lag_7",
@@ -21,11 +23,16 @@
         "subsample": 0.8,
         "objective": "reg:squarederror"
     },
-    "hasil_evaluasi_recursive": {
-        "RMSE": 283568.5699423724,
-        "MAE": 264517.53125,
-        "MSE": 80411133859.16216,
-        "R2": -2.2481947997546103
+    "hasil_evaluasi_one_step": {
+        "RMSE": 106801.08703566645,
+        "MAE": 66738.265625,
+        "MSE": 11406472192.0,
+        "R2": 0.539237380027771,
+        "jenis_evaluasi": "One-step-ahead pada seluruh data uji 20%",
+        "metode_fitur_historis": "Nilai aktual historis",
+        "jumlah_data_uji": 198,
+        "tanggal_awal_uji": "2026-03-17",
+        "tanggal_akhir_uji": "2026-09-30"
     },
     "periode_pengujian": {
         "tanggal_awal": "2026-03-17",

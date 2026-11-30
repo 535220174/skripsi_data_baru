@@ -1,0 +1,11 @@
+{
+    "RMSE": 106801.08703566645,
+    "MAE": 66738.265625,
+    "MSE": 11406472192.0,
+    "R2": 0.539237380027771,
+    "jenis_evaluasi": "One-step-ahead pada seluruh data uji 20%",
+    "metode_fitur_historis": "Nilai aktual historis",
+    "jumlah_data_uji": 198,
+    "tanggal_awal_uji": "2026-03-17",
+    "tanggal_akhir_uji": "2026-09-30"
+}
